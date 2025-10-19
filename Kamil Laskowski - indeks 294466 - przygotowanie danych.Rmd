@@ -1,0 +1,492 @@
+---
+title: "Prognozowanie Zawartości Alkoholu na Podstawie Składników i Procesu Warzenia"
+author: "Kamil Laskowski - indeks 294466 - grupa N42-12 "
+date: "Przygotowanie danych - termin 21 czerwca"
+output:
+  html_document:
+    toc: TRUE
+    toc_float: TRUE
+    theme: "flatly"
+    code_folding: hide
+  pdf_document:
+    toc: true
+---
+
+## 1. Cel badania:
+
+Celem badania jest stworzenie modelu predykcyjnego, który pozwala na prognozowanie zawartości alkoholu (ABV) w piwie na podstawie składu receptury i parametrów procesu warzenia. Analiza ta ma na celu zidentyfikowanie kluczowych czynników wpływających na zawartość alkoholu, co może pomóc piwowarom w optymalizacji receptur i zapewnieniu spójności produkcji.
+
+## 2. Opis zmiennych:
+
+```{r message=FALSE, warning=FALSE}
+# Ścieżka do pliku CSV
+file_path <- 'C:/Users/Kamil_Laskowski/Downloads/archive (3)/recipeData.csv'
+
+# Inicjalizacja original_data
+original_data <- NULL
+
+# Sprawdzenie, czy plik istnieje
+if (file.exists(file_path)) {
+  # Wczytanie danych
+  data <- read.csv(file_path, encoding='ISO-8859-1')
+  
+  # Konwersja wszystkich "N/A" na NA, żeby je wykryć
+  data[data == "N/A"] <- NA
+  
+  # Zapisanie oryginalnych danych do porównania w kolejnych etapach
+  original_data <- data
+  
+  # Wyświetlenie pierwszych kilku wierszy danych
+  head(data)
+}
+```
+### 2. a) Skala pomiarowa (2. b) jednostki miary):
+
+####    Zmienne nominalne - jakościowe:
+
+- BeerID (brak)
+
+- Name (brak)
+
+- URL (brak)
+
+- Style (brak)
+
+- StyleID (brak)
+
+- SugarScale (brak) - lub porządkowa
+
+- BrewMethod (brak)
+
+- PrimingMethod (brak)
+
+- UserId (brak)
+
+
+#### Zmienne ilościowe - ilorazowe
+
+- Size(L) (litry)
+
+- OG (brak standardowej jednostki, np. 1.050)
+
+- FG (brak standardowej jednostki, np. 1.010)
+
+- ABV (procent %)
+
+- IBU (International Bitterness Units)
+
+- Color (brak standardowej jednostki)
+
+- BoilSize (jednostka wagi)
+
+- BoilTime (czas - minuty?)
+
+- BoilGravity (brak standardowej jednostki, np. 1.050)
+
+- MashThickness (brak określonej jednostki, np. L/kg)
+
+- PrimingAmount (gr, oz)
+
+
+#### Zmienne ilościowe - przedziałowe
+
+- PrimaryTemp (stopnie Celsjusza °C lub Fahrenheita °F)
+
+- Efficiency (brak określonej jednostki)
+
+- PitchRate (brak określonej jednostki)
+
+
+### 2. c) Podstawowe statystyki:
+```{r message=FALSE, warning=FALSE}
+
+# Wybór istotnych kolumn zmiennych ilościowych
+relevant_columns <- c('Size.L.', 'OG', 'FG', 'ABV', 'IBU', 'Color', 'BoilSize', 
+                      'BoilTime', 'BoilGravity', 'MashThickness', 'PrimingAmount', 
+                      'PrimaryTemp', 'Efficiency', 'PitchRate')
+
+# Podzbiór danych z wybranymi kolumnami
+relevant_data <- data[relevant_columns]
+
+# Konwersja kolumn na numeryczne
+relevant_data <- as.data.frame(lapply(relevant_data, function(x) as.numeric(as.character(x))))
+
+# Funkcja do obliczania podstawowych statystyk, podstawowa biblioteka nie zawiera 
+# SD oraz chciałem skompilować to w jednej, czytelnej tabeli
+basic_stats <- function(column) {
+  stats <- c(
+    mean = mean(column, na.rm = TRUE),
+    median = median(column, na.rm = TRUE),
+    sd = sd(column, na.rm = TRUE),
+    min = min(column, na.rm = TRUE),
+    max = max(column, na.rm = TRUE),
+    Q1 = quantile(column, 0.25, na.rm = TRUE),
+    Q3 = quantile(column, 0.75, na.rm = TRUE)
+  )
+  return(stats)
+}
+
+# Obliczanie statystyk dla każdej zmiennej
+stats_list <- lapply(relevant_data, basic_stats)
+
+# Konwersja na data frame
+stats_df <- do.call(rbind, stats_list)
+colnames(stats_df) <- c('Mean', 'Median', 'SD', 'Min', 'Max', 'Q1', 'Q3')
+
+# Wyświetlenie wyników
+print(stats_df)
+
+```
+UWAGA! Na tym etapie można stwierdzić, że PrimaryTemp jest w Fahrenheitach.
+
+### 2. d) Prosta wizualizacja:
+
+Początkowo próbowałem pokazać zmienne histogramem, jednak nie ma to sensu, bo ich rozkład niewiele nam pokazuje w większości wypadków,
+oraz wygląda niezbyt czytelnie, zastosowałem więc tzw. Boxplot - wykres ramka-wąsy, który będzie przydatny również na kolejnych etapach 
+(eliminacji outliersów).
+
+```{r message=FALSE, warning=FALSE}
+library(ggplot2)
+
+# Podzbiór danych z wybranymi kolumnami
+relevant_data <- data[relevant_columns]
+
+# Konwersja kolumn na numeryczne
+relevant_data <- as.data.frame(lapply(relevant_data, function(x) as.numeric(as.character(x))))
+
+# Tworzenie wykresów pudełkowych (boxplot) przy użyciu ggplot2
+for (col in relevant_columns) {
+  p <- ggplot(relevant_data, aes_string(x = "factor(0)", y = col)) +
+    geom_boxplot(color = "black", fill = "lightblue") +
+    labs(title = paste("Boxplot of", col), x = "", y = col) +
+    theme_minimal() +
+    theme(axis.text.x = element_blank(), axis.ticks.x = element_blank())
+  print(p)
+}
+```
+Pomimo, tego że widzimy, że nadal te wykresy są dosyć nietypowe, moim zdaniem zdecydowanie lepiej obrazują jak dane się rozkładają.
+Np. Size.L. jest zmienną w ogromnej mierze skoncentrowaną blisko zera, co świadczy, że pewnie większość piwoszy waży piwo w niewielkich
+rozmiarach na użytek własny, jednak posiadamy też przepisy, gdzie (maksymalna wartość) SizeL. wynosi 9700, co wydaje się jakąś wartością bardziej
+przypominającą produkcję, podobnie rozkłada się większość zmiennych.
+
+## 3. Imputacje brakujących danych:
+
+```{r message=FALSE, warning=FALSE}
+library(VIM)
+# Sprawdzenie brakujących danych
+if (exists("data")) {
+  plot_missing <- aggr(data, col=c('darkgrey','tomato'),
+                       numbers=TRUE, sortVars=TRUE,
+                       labels=names(data), cex.axis=0.6,
+                       cex.lab=1.5,
+                       gap=1, ylab=c('Braki',"Wzór braków"))
+}
+```
+Mamy sporo wartości z dużymi brakami danych, policzmy zatem dokładne procentowe wartości braków, żeby decydować o imputacji:
+```{r message=FALSE, warning=FALSE}
+# Funkcja do obliczania procentu brakujących wartości
+calculate_missing_percentages <- function(data) {
+  total_rows <- nrow(data)
+  missing_counts <- sapply(data, function(x) sum(is.na(x)))
+  missing_percentages <- (missing_counts / total_rows) * 100
+  missing_summary <- data.frame(
+    Variable = names(missing_counts),
+    MissingValues = missing_counts,
+    Percentage = round(missing_percentages, 2) # Zaokrąglenie do dwóch miejsc po przecinku
+  )
+  # Filtrowanie zmiennych z brakującymi wartościami
+  missing_summary <- missing_summary[missing_summary$MissingValues > 0, ]
+  # Sortowanie wyników od min do max po kolumnie Percentage
+  missing_summary <- missing_summary[order(missing_summary$Percentage), ]
+  return(missing_summary)
+}
+
+# Obliczanie procentu brakujących wartości
+missing_data_summary <- calculate_missing_percentages(data)
+
+# Wyświetlenie wyników
+print(missing_data_summary)
+```
+Decyzja o imputacjach:
+  - Kolumny z niskim procentem braków:
+  
+      - Name: 0.001354%
+      
+      - Style: 0.81%
+      
+      - BoilGravity: 4.05%
+      
+
+Imputacja może być sensowna, ponieważ brakujące wartości stanowią niewielki procent całości i można próbować je imputować.
+
+  - Kolumny z umiarkowanym i wysokim procentem braków:
+      - PrimaryTemp: 30.68%
+      - MashThickness: 40.43%
+      - PitchRate: 53.14%
+      - PrimingMethod: 90.84%
+      - PrimingAmount: 93.53%
+      - UserId: 68.36%
+
+Imputacja nie jest zalecana, ponieważ wysoki procent brakujących danych może prowadzić do wprowadzenia dużej niepewności i zakłóceń. W tym przypadku po prostu nie będziemy używać tych zmiennych do analizy.
+
+
+#### Przeprowadzenie imputacji:
+
+Utworzymy macierz korelacji dla zmiennych numerycznych, tak aby przeprowadzic imputacje używając zmiennych
+wysoko korelujących ze zmiennymi posiadającymi braki:
+
+```{r message=FALSE, warning=FALSE}
+library(dplyr)
+
+# Generowanie macierzy korelacji dla zmiennych numerycznych
+correlation_matrix <- cor(data %>% select_if(is.numeric), use = "complete.obs")
+
+# Wyświetlenie macierzy korelacji w konsoli
+print(correlation_matrix)
+```
+Najwyższe korelacje dla BoilGravity:
+
+OG: 0.968
+
+FG: 0.909
+
+Size(L): 0.176
+
+BoilSize: 0.176
+
+
+Najwyższe korelacje dla Style - zakladamy, ze te same, bo styl zalezy od tych samych czynnikow - wiedza empiryczna.
+
+Użyjemy pakietu Mice i metod "cart" i "pmm" - predictive mean matching. Pierwsza metoda jest odpowiednia dla kolumny jakościowej - Style, a druga dla kolumny ilościowej BoilGravity - buduje model predykcyjny - zazwyczaj regresję liniową - dla kolumny z brakującymi wartościami, używając wartości z innych kolumn jako zmiennych predykcyjnych i dopasowuje najbliższą podobną.
+
+```{r message=FALSE, warning=FALSE}
+library(mice)
+library(dplyr)
+
+
+# Przygotowanie danych do imputacji, wybieramy korelujące zmienne
+impute_data <- data %>% select(Style, BoilGravity, OG, FG, Size.L., BoilSize)
+
+# Konwersja kolumny Style
+impute_data$Style <- as.factor(impute_data$Style)
+
+# Wykonanie imputacji za pomocą MICE z metodą 'cart' dla kolumny jakościowej - Style - i 'pmm' dla reszty
+imputed_data <- mice(impute_data, m=5, method=c('cart', 'pmm', 'pmm', 'pmm', 'pmm', 'pmm'), seed=123)
+
+# Uzyskanie kompletnego zbioru danych po imputacji
+complete_data <- complete(imputed_data)
+
+# Konwersja kolumny BoilGravity na wartość numeryczną przed obliczeniem statystyk
+data$BoilGravity <- as.numeric(data$BoilGravity)
+complete_data$BoilGravity <- as.numeric(complete_data$BoilGravity)
+
+# Statystyki przed imputacją dla BoilGravity
+boilgravity_before <- data %>%
+  summarise(
+    Liczba_obserwacji = sum(!is.na(BoilGravity)),
+    Średnia = mean(BoilGravity, na.rm = TRUE),
+    Odchylenie_standardowe = sd(BoilGravity, na.rm = TRUE),
+    Minimum = min(BoilGravity, na.rm = TRUE),
+    `25%_kwartyl` = quantile(BoilGravity, 0.25, na.rm = TRUE),
+    Mediana = median(BoilGravity, na.rm = TRUE),
+    `75%_kwartyl` = quantile(BoilGravity, 0.75, na.rm = TRUE),
+    Maksimum = max(BoilGravity, na.rm = TRUE)
+  )
+
+# Statystyki po imputacji dla BoilGravity
+boilgravity_after <- complete_data %>%
+  summarise(
+    Liczba_obserwacji = n(),
+    Średnia = mean(BoilGravity, na.rm = TRUE),
+    Odchylenie_standardowe = sd(BoilGravity, na.rm = TRUE),
+    Minimum = min(BoilGravity, na.rm = TRUE),
+    `25%_kwartyl` = quantile(BoilGravity, 0.25, na.rm = TRUE),
+    Mediana = median(BoilGravity, na.rm = TRUE),
+    `75%_kwartyl` = quantile(BoilGravity, 0.75, na.rm = TRUE),
+    Maksimum = max(BoilGravity, na.rm = TRUE)
+  )
+
+# Liczba imputowanych wartości dla kolumny Style
+style_before <- sum(is.na(data$Style))
+style_after <- sum(is.na(complete_data$Style))
+style_imputed <- style_before - style_after
+
+# Wyświetlenie wyników
+cat("Statystyki opisowe dla BoilGravity przed imputacją:\n")
+print(boilgravity_before)
+
+cat("\nStatystyki opisowe dla BoilGravity po imputacji:\n")
+print(boilgravity_after)
+
+# Wyniki dla kolumny Style - kontrolnie podana liczba imputowanych wartości - zbyt dużo kolumn, aby robić print
+cat("\nLiczba imputowanych wartości dla kolumny Style:\n")
+print(style_imputed)
+```
+## 4. Identyfikacja wartości skrajnych:
+
+Jako, że mamy ok 75tys. wierszy, zdecydowałem się zebrać wybrane zmienne ilościowe (niektóre po imputacji inne ze zbioru wcześniej przygotowanego) i wyliczyć ile każda zmiennna posiada potencjalnych wartości skrajnych według kryterium IQR, 3 odchyleń standardowych oraz ile wartości znajduje się w 5% skrajnych rozkładu zmiennej. 
+Testy statystyczne nie zostały użyte, ponieważ zdecydowana większość zmiennych (o ile nie wszystkie), nie zbiegają do rozkładu normalnego.
+
+Wyniki przedstawione w formie tabelarycznej pokazują jaki procent zmiennych zidentyfikowano jako outliers używając tych "prostych" metod identyfikacji.
+```{r message=FALSE, warning=FALSE}
+options(repos = c(CRAN = "https://cloud.r-project.org/"))
+
+# Instalacja brakujących pakietów
+install.packages("outliers")
+
+# Kontynuacja analizy
+library(mice)
+library(dplyr)
+library(outliers)
+library(EnvStats)
+
+# Wybór odpowiednich zmiennych z complete_data
+complete_vars <- complete_data %>% select(BoilGravity, OG, FG, `Size.L.`, BoilSize)
+
+# Wybór odpowiednich zmiennych z relevant_data
+relevant_vars <- data %>% select(ABV, IBU, Color, Efficiency)
+
+# Połączenie wszystkich zmiennych do analizy
+all_vars <- bind_cols(complete_vars, relevant_vars)
+
+# Funkcja do identyfikacji wartości skrajnych za pomocą reguły IQR
+identify_outliers_iqr <- function(column) {
+  Q1 <- quantile(column, 0.25, na.rm = TRUE)
+  Q3 <- quantile(column, 0.75, na.rm = TRUE)
+  IQR <- Q3 - Q1
+  lower_bound <- Q1 - 1.5 * IQR
+  upper_bound <- Q3 + 1.5 * IQR
+  outliers <- which(column < lower_bound | column > upper_bound)
+  return(outliers)
+}
+
+# Funkcja do identyfikacji wartości skrajnych za pomocą reguły 3 odchyleń standardowych
+identify_outliers_std <- function(column) {
+  mean_val <- mean(column, na.rm = TRUE)
+  std_val <- sd(column, na.rm = TRUE)
+  lower_bound <- mean_val - 3 * std_val
+  upper_bound <- mean_val + 3 * std_val
+  outliers <- which(column < lower_bound | column > upper_bound)
+  return(outliers)
+}
+
+# Funkcja do identyfikacji wartości skrajnych za pomocą kwantyli
+identify_outliers_quantile <- function(column) {
+  lower_bound <- quantile(column, 0.025, na.rm = TRUE)
+  upper_bound <- quantile(column, 0.975, na.rm = TRUE)
+  outliers <- which(column < lower_bound | column > upper_bound)
+  return(outliers)
+}
+
+# Przechodzenie przez każdą kolumnę i identyfikacja wartości skrajnych
+results <- list()
+for (col in names(all_vars)) {
+  outliers_iqr <- identify_outliers_iqr(all_vars[[col]])
+  outliers_std <- identify_outliers_std(all_vars[[col]])
+  outliers_quantile <- identify_outliers_quantile(all_vars[[col]])
+  
+  total_observations <- length(all_vars[[col]])
+  
+  percent_iqr <- length(outliers_iqr) / total_observations * 100
+  percent_std <- length(outliers_std) / total_observations * 100
+  percent_quantile <- length(outliers_quantile) / total_observations * 100
+  
+  results[[col]] <- list(
+    IQR = percent_iqr,
+    STD = percent_std,
+    Quantile = percent_quantile
+  )
+}
+
+# Konwersja wyników do ramki danych
+results_df <- do.call(rbind, lapply(results, as.data.frame))
+
+# Wyświetlenie wyników
+print(results_df)
+```
+Ilość zidentyfikowanych zmiennych jako odstające dla STD i Quantile, nie jest jakaś zatrważająca.
+Mimo, że uważam, że specyficzne przypadki znajdujące się w tych wartościach skrajnych mogą nieść ciekawe informacje odnośnie ważenia piwa, uznaję żeby usunąć wartości mieszczące się poza 3 odchyleniami standardowymi.
+Spoglądając na podstawowe statystyki wygenerowane na początku oraz Boxploty widzimy, że niektóre z wartości są naprawde skrajne.
+
+```{r message=FALSE, warning=FALSE}
+library(ggplot2)
+
+# Funkcja do identyfikacji wartości skrajnych za pomocą reguły 3 odchyleń standardowych i ich usunięcia
+remove_outliers_std <- function(data) {
+  for (col in names(data)) {
+    mean_val <- mean(data[[col]], na.rm = TRUE)
+    std_val <- sd(data[[col]], na.rm = TRUE)
+    lower_bound <- mean_val - 3 * std_val
+    upper_bound <- mean_val + 3 * std_val
+    data <- data %>% filter(data[[col]] >= lower_bound & data[[col]] <= upper_bound)
+  }
+  return(data)
+}
+
+# Usunięcie wartości skrajnych
+clean_data <- remove_outliers_std(all_vars)
+
+# Obliczanie statystyk dla każdej zmiennej
+stats_list <- lapply(clean_data, basic_stats)
+
+# Konwersja na data frame
+stats_df <- do.call(rbind, stats_list)
+colnames(stats_df) <- c('Mean', 'Median', 'SD', 'Min', 'Max', 'Q1', 'Q3')
+
+# Wyświetlenie wyników
+print(stats_df)
+
+# Tworzenie wykresów pudełkowych (boxplotów) po usunięciu wartości skrajnych
+for (col in names(clean_data)) {
+  p <- ggplot(clean_data, aes_string(x = "factor(0)", y = col)) +
+    geom_boxplot(color = "black", fill = "lightblue") +
+    labs(title = paste("Boxplot of", col), x = "", y = col) +
+    theme_minimal() +
+    theme(axis.text.x = element_blank(), axis.ticks.x = element_blank())
+  print(p)
+}
+```
+Wydaje mi się, że pozbycie się tych wartości pozwoli nam na uzyskanie bardziej ustandaryzowanych wyników, dla ludzi którzy zajmują się produkcją piwa na własny uzytek - wartości skrajne z górnego zakresu mogły sugerować produkcje quasi-zawodową (nie typowo amatorską).
+
+## 5. Wybór zmiennych do badania:
+
+Empirycznie i z wiedzy ogólnej wiemy, że zmienne które mogą mieć wpływ na wysokość ABV (a to chcemy zamodelować)- a których wczesniej nie odrzuciliśmy z analiz to Style, IBU, FG lub OG być może Boil Gravity. Intuicyjnie wydaje się, że takie zmienne jak SizeL czy BoilSize nie powuinny mieć wpływu na zawartość alkoholu.
+
+Możemy ponownie pokazać korelację ze zmienną ABV:
+```{r message=FALSE, warning=FALSE}
+# Obliczenie korelacji między ABV a innymi zmiennymi ilościowymi
+correlations <- cor(clean_data, use = "complete.obs")
+cor_abv <- correlations[,"ABV"]
+
+# Wyświetlenie korelacji z ABV
+cor_abv
+
+# Wybranie zmiennych z istotną korelacją
+significant_vars <- names(cor_abv[abs(cor_abv) > 0.3]) # próg korelacji ustawiony na 0.3
+
+# Wyświetlenie zmiennych z istotną korelacją
+significant_vars
+```
+
+Na tej podstawie pozostawiam na tym etapie: IBU, OG, FG, Boil Gravity oraz, mimo dosyć niskiej korelacji (w kodzie ustawiliśmy próg 0.3) Color.
+
+## 6. Wybór jednostek do badania:
+
+Na tym etapie posłużyłbym się prostym losowaniem, natomiast dalej - zależnie od wyników, można by przy problemach z uzyskaniem jakiegoś sensownego modelu, z kolumny Style wygenerować pare głównych składowych np. poszczególne style (obecnie jest ich 176) - IPA, Ale, Stout i z nich wylosować ileś obserwacji do próby. 
+Na potrzeby tego projektu, ponieważ nie modelujemy ostatecznego wyniku, zapiszę losowanie proste w formie kodu z progiem 10%:
+
+```{r message=FALSE, warning=FALSE}
+# Losowanie prostego 10% próby z clean_data_with_style
+sample_percentage <- 0.10
+sample_size <- ceiling(nrow(clean_data) * sample_percentage)
+
+#Wybranie tylko powyższych kolumn
+selected_columns <- clean_data %>% select(ABV, IBU, OG, FG, BoilGravity, Color)
+
+sampled_data <- selected_columns %>% sample_n(sample_size)
+# Wyświetlenie liczby obserwacji w próbie
+print(nrow(sampled_data))
+
+# Wyświetlenie kilku pierwszych wierszy próby
+head(sampled_data)
+```
